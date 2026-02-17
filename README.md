@@ -81,8 +81,7 @@ audit = AuditLogger(spark, config)
 
 # Calculate extraction window
 window_start, window_end, extraction_id = watermark.calculate_extraction_window(
-    pipeline_name="appointments",
-    is_full_refresh=False
+    pipeline_name="appointments"
 )
 
 # Check idempotency

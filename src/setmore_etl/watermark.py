@@ -73,48 +73,62 @@ class WatermarkManager:
         """).collect()
         
         if result and result[0][0] and result[0][1]:
-            return (result[0][0], result[0][1])
+            # Convert naive datetimes from Spark to UTC-aware datetimes
+            start = result[0][0]
+            end = result[0][1]
+            
+            # If naive, assume UTC and make aware
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
+            if end.tzinfo is None:
+                end = end.replace(tzinfo=timezone.utc)
+            
+            return (start, end)
         return None
     
-    def calculate_extraction_window(
-        self,
-        pipeline_name: str,
-        is_full_refresh: bool = False,
-    ) -> Tuple[datetime, datetime, str]:
+    def calculate_extraction_window(self, pipeline_name: str) -> Tuple[datetime, datetime, str]:
         """
-        Calculate extraction window based on last successful run.
+        Calculate extraction window for incremental processing.
+        
+        Uses the last successful extraction window's end timestamp as the start
+        for the new window. If no watermark exists (first run), uses 
+        config.initial_start_date.
+        
+        Args:
+            pipeline_name: Unique identifier for the pipeline
         
         Returns:
             Tuple of (window_start, window_end, extraction_id)
+        
+        Example:
+            First run: window_start = 2000-01-01 (from config)
+            Second run: window_start = last extraction_end
         """
-        now = self._clock()
-        
-        if is_full_refresh:
-            window_start = datetime(1999, 1, 1, tzinfo=timezone.utc)
-            window_end = now
-            extraction_id = generate_extraction_id(window_start, window_end)
-            return (window_start, window_end, extraction_id)
-        
-        # Incremental: resume from last end minus lookback
+        # ✅ Use the existing get_last_successful_window() method
         last_window = self.get_last_successful_window(pipeline_name)
         
         if last_window:
-            _, last_end = last_window
-            window_start = last_end - timedelta(hours=self.config.lookback_hours)
+            # Use the END of the last extraction as the START of this one
+            extraction_start, extraction_end = last_window
+            window_start = extraction_end  # ✅ Start where we left off (now timezone-aware from get_last_successful_window)
+            print(f"Found watermark for '{pipeline_name}': last extraction ended at {extraction_end.isoformat()}")
         else:
-            # First incremental run - default to 7 days ago
-            window_start = now - timedelta(days=7)
+            # First run: use configured initial date
+            window_start = self.config.get_initial_start_datetime()
+            # Ensure timezone-aware
+            if window_start.tzinfo is None:
+                window_start = window_start.replace(tzinfo=timezone.utc)
+            print(f"No watermark for '{pipeline_name}'. Using initial_start_date: {window_start.isoformat()}")
         
-        window_end = now
-        extraction_id = generate_extraction_id(window_start, window_end)
-
-        # Ensure UTC timezone
-        if window_start.tzinfo is None:
-            window_start = window_start.replace(tzinfo=timezone.utc)
+        window_end = self._clock()  # ✅ Use the injected clock (returns timezone-aware)
+        
+        # Ensure window_end is also timezone-aware (defensive)
         if window_end.tzinfo is None:
             window_end = window_end.replace(tzinfo=timezone.utc)
         
-        return (window_start, window_end, extraction_id)
+        extraction_id = generate_extraction_id(window_start, window_end)
+        
+        return window_start, window_end, extraction_id
     
     def check_extraction_exists(self, extraction_id: str) -> bool:
         """Check idempotency—has this extraction already succeeded?"""
